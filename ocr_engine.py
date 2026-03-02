@@ -1,14 +1,13 @@
 import fitz  # PyMuPDF
 import sys
 import types
+import os
 import streamlit as st
 
-# --- THE HACKATHON SHIM: Trick PaddleOCR into finding LangChain! ---
-# PaddleOCR looks for old LangChain paths. We redirect it to the new ones before it loads.
+# --- THE HACKATHON SHIM ---
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-# Create fake module pathways so PaddleOCR doesn't crash
 sys.modules["langchain.docstore"] = types.ModuleType("langchain.docstore")
 m1 = types.ModuleType("langchain.docstore.document")
 m1.Document = Document
@@ -17,50 +16,56 @@ sys.modules["langchain.docstore.document"] = m1
 m2 = types.ModuleType("langchain.text_splitter")
 m2.RecursiveCharacterTextSplitter = RecursiveCharacterTextSplitter
 sys.modules["langchain.text_splitter"] = m2
-# ------------------------------------------------------------------
+# --------------------------
 
-# NOW it is safe to import PaddleOCR!
 from paddleocr import PaddleOCR
 import numpy as np
 
 @st.cache_resource
 def get_ocr_model():
     print("Loading PaddleOCR model into memory...")
-    return PaddleOCR(use_angle_cls=True, lang='en')
+    # Turned off angle_cls here for speed and stability
+    return PaddleOCR(use_angle_cls=False, lang='en')
 
 def extract_text_with_ocr(pdf_path):
-    """Converts a scanned PDF to images and uses PaddleOCR to extract text."""
+    """Smart Extraction: Reads digital PDFs instantly, uses OCR for scanned images."""
     text_result = ""
     
     try:
-        # Grab the safely cached model
         ocr = get_ocr_model()
-        
-        # Open the PDF
         doc = fitz.open(pdf_path)
         
-        # Loop through every page
         for page_num in range(len(doc)):
             page = doc.load_page(page_num)
             
-            # Zoom in 2x to make the text larger and easier for the AI to read
+            # --- ENTERPRISE SMART ROUTING ---
+            # 1. Try to read the text digitally first (Lightning Fast!)
+            direct_text = page.get_text()
+            
+            if len(direct_text.strip()) > 50:
+                # If it found digital text, use it and skip OCR for this page!
+                text_result += f"\n\n--- Page {page_num + 1} ---\n\n"
+                text_result += direct_text
+                continue 
+            
+            # 2. If no text is found, it must be a scanned image. Turn on PaddleOCR!
             zoom = fitz.Matrix(2, 2)
-            pix = page.get_pixmap(matrix=zoom, alpha=False)
+            pix = page.get_pixmap(matrix=zoom, alpha=False, colorspace=fitz.csRGB)
             
-            # Convert the image into a format PaddleOCR understands (Numpy Array)
-            img_data = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.h, pix.w, 3)
+            temp_img_path = f"temp_page_{page_num}.png"
+            pix.save(temp_img_path)
             
-            # Run the OCR on the image
-            result = ocr.ocr(img_data)
+            result = ocr.ocr(temp_img_path)
+            text_result += f"\n\n--- Page {page_num + 1} (OCR Mode) ---\n\n"
             
-            text_result += f"\n\n--- Page {page_num + 1} ---\n\n"
-            
-            # Extract the actual words from the PaddleOCR output
             if result and result[0]:
                 for line in result[0]:
-                    text = line[1][0]  # This targets the actual text string
+                    text = line[1][0]  
                     text_result += text + "\n"
                     
+            if os.path.exists(temp_img_path):
+                os.remove(temp_img_path)
+                
         return text_result
 
     except Exception as e:

@@ -1,0 +1,8 @@
+gdown
+PyPDF2
+streamlit
+python-docx
+chromadb
+langchain
+langchain-community
+sentence-transformers

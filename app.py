@@ -2,111 +2,162 @@ import streamlit as st
 import os
 import json
 from ocr_engine import extract_text_with_ocr
-from vector_db import create_knowledge_base, retrieve_context, audit_compliance_clause
+from vector_db import create_knowledge_base, retrieve_context, audit_compliance_clause, generate_full_audit_report
 
-st.set_page_config(page_title="Fin-Compliance AI", layout="wide")
+# --- PAGE CONFIG ---
+st.set_page_config(page_title="Fin-Audit AI", page_icon="🏦", layout="wide")
 
-st.title("🏦 Financial Compliance AI Auditor")
-st.write("Upload scanned financial documents, invoices, or contracts to audit them for regulatory compliance.")
+# --- CUSTOM CSS FOR "TECHY" LOOK ---
+st.markdown("""
+    <style>
+    /* Hide default Streamlit watermarks BUT KEEP THE HEADER so the sidebar button works! */
+    #MainMenu {visibility: hidden;}
+    footer {visibility: hidden;}
+    
+    /* Neon glowing buttons */
+    .stButton>button {
+        border: 1px solid #00d2ff;
+        border-radius: 5px;
+        color: #00d2ff;
+        background-color: transparent;
+        transition: all 0.3s ease;
+    }
+    .stButton>button:hover {
+        box-shadow: 0 0 15px #00d2ff;
+        background-color: rgba(0, 210, 255, 0.1);
+        color: white;
+    }
+    
+    /* Style the dashboard cards */
+    .metric-card {
+        background-color: #111827;
+        border: 1px solid #1f2937;
+        border-radius: 10px;
+        padding: 20px;
+        box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+    }
+    </style>
+""", unsafe_allow_html=True)
 
-# --- API KEY ---
-api_key = st.text_input("Enter your Gemini API Key:", type="password")
+# --- SIDEBAR (CONTROLS & UPLOAD) ---
+with st.sidebar:
+    st.markdown("## ⚙️ System Controls")
+    api_key = st.text_input("🔑 Gemini API Key:", type="password")
+    
+    st.markdown("---")
+    st.markdown("### 📄 Document Ingestion")
+    uploaded_file = st.file_uploader("Upload Scanned PDF", type=["pdf"])
+    
+    if 'extracted_text' not in st.session_state:
+        st.session_state.extracted_text = ""
+        st.session_state.db_ready = False
 
-# --- STEP 1: SECURE UPLOAD & OCR ---
-st.header("1. Upload Document (OCR & Memory)")
-uploaded_file = st.file_uploader("Upload a scanned PDF", type=["pdf"])
-
-if 'extracted_text' not in st.session_state:
-    st.session_state.extracted_text = ""
-
-if st.button("Run OCR & Build Database", type="primary"):
-    if uploaded_file is not None:
-        with st.spinner("Running PaddleOCR... (this might take a minute for heavy scans!)"):
-            
-            # Temporarily save the file so PyMuPDF can read it
-            temp_pdf = "temp_uploaded.pdf"
-            with open(temp_pdf, "wb") as f:
-                f.write(uploaded_file.getbuffer())
-            
-            # Run the heavy-duty OCR Engine
-            text = extract_text_with_ocr(temp_pdf)
-            
-            # Delete the file immediately for security!
-            if os.path.exists(temp_pdf):
-                os.remove(temp_pdf)
-            
-            if "Error" in text:
-                st.error(text)
-            else:
-                st.session_state.extracted_text = text
-                db_status = create_knowledge_base(text)
-                st.success(f"OCR Complete! {db_status}")
-                with st.expander("View Raw OCR Text (See what the AI saw)"):
-                    st.write(text[:1500] + "... [Text truncated]")
-    else:
-        st.warning("Please upload a PDF first.")
-
-# --- STEP 2: AUDIT COMPLIANCE ---
-st.header("2. Run Compliance Audit")
-audit_question = st.text_input("Enter the regulation to check (e.g., 'Are user passwords encrypted with AES-256?'):")
-
-if st.button("Audit Document"):
-    if audit_question and api_key and st.session_state.extracted_text:
-        with st.spinner("Auditing document clauses..."):
-            
-            # 1. Search the database for evidence
-            raw_context = retrieve_context(audit_question)
-            
-            # 2. Force Gemini to generate JSON
-            json_response = audit_compliance_clause(audit_question, raw_context, api_key)
-            
-            # --- UI DASHBOARD RENDERING ---
-            try:
-                # Clean up the output just in case Gemini added markdown
-                clean_json = json_response.replace('```json', '').replace('```', '').strip()
-                data = json.loads(clean_json) # Convert text to Python Dictionary
+    if st.button("🚀 Initialize System (OCR)", use_container_width=True):
+        if uploaded_file is not None:
+            with st.spinner("Initializing Deep Vision OCR..."):
+                temp_pdf = "temp_uploaded.pdf"
+                with open(temp_pdf, "wb") as f:
+                    f.write(uploaded_file.getbuffer())
                 
-                if "error" in data:
-                    st.error(data["error"])
-                elif data.get("status") == "NOT_FOUND":
-                    st.warning("⚠️ Regulation not found in the uploaded document.")
+                text = extract_text_with_ocr(temp_pdf)
+                
+                if os.path.exists(temp_pdf):
+                    os.remove(temp_pdf)
+                
+                if "Error" in text:
+                    st.error(text)
                 else:
-                    # Traffic Light System
-                    status = data.get("status", "UNKNOWN")
-                    if status == "COMPLIANT":
-                        st.success("✅ COMPLIANT")
-                    elif status == "NON_COMPLIANT":
-                        st.error("🚨 NON-COMPLIANT")
-                    else:
-                        st.warning("⚠️ NEEDS REVIEW")
-                        
-                    # Split the screen into two columns!
-                    col1, col2 = st.columns(2)
+                    st.session_state.extracted_text = text
+                    create_knowledge_base(text)
+                    st.session_state.db_ready = True
+                    st.success("System Initialized & Memorized!")
+        else:
+            st.warning("Upload a document first.")
+
+# --- MAIN DASHBOARD AREA ---
+st.title("🏦 CompliSense AI")
+st.markdown("Enterprise-grade compliance analysis engine powered by RAG and Vision AI.")
+
+# Only show the tools if a document has been uploaded and processed
+if st.session_state.get('db_ready', False):
+    
+    # Create sleek Tabs for the UI
+    tab1, tab2, tab3 = st.tabs(["📊 Auto-Audit Dashboard", "💬 Deep Query (Q&A)", "📝 Raw Document Data"])
+    
+    # --- TAB 1: AUTO AUDIT ---
+    with tab1:
+        st.markdown("### ⚡ One-Click Compliance Scan")
+        if st.button("Generate Full Audit Report"):
+            if api_key:
+                with st.spinner("Scanning all clauses..."):
+                    json_array_response = generate_full_audit_report(st.session_state.extracted_text, api_key)
                     
-                    with col1:
-                        st.markdown("### 📊 Audit Results")
-                        st.write(f"**Clause Analyzed:** {data.get('clause_analyzed')}")
-                        st.write(f"**Risk Level:** {data.get('risk_level')}")
-                        st.write(f"**Reason:** {data.get('reason')}")
+                    try:
+                        clean_json = json_array_response.replace('```json', '').replace('```', '').strip()
+                        clauses_data = json.loads(clean_json)
                         
-                    with col2:
-                        st.markdown("### 📄 Evidence (Source Text)")
-                        st.info(raw_context)
+                        # --- KPI METRICS ---
+                        total_clauses = len(clauses_data)
+                        compliant_count = sum(1 for c in clauses_data if isinstance(c, dict) and c.get('status') == 'COMPLIANT')
+                        risk_count = total_clauses - compliant_count
                         
-                    # Download Report Button
-                    st.markdown("---")
-                    report_str = json.dumps(data, indent=4)
-                    st.download_button(
-                        label="📥 Download JSON Audit Report",
-                        data=report_str,
-                        file_name="audit_report.json",
-                        mime="application/json"
-                    )
-                    
-            except Exception as e:
-                st.error(f"Failed to parse AI output. AI Output was: {json_response}")
+                        col1, col2, col3 = st.columns(3)
+                        col1.metric("Total Clauses Scanned", total_clauses)
+                        col2.metric("✅ Compliant", compliant_count)
+                        col3.metric("🚨 High/Medium Risk", risk_count)
+                        st.markdown("---")
+                        
+                        # --- VISUAL CARDS ---
+                        for clause in clauses_data:
+                            if not isinstance(clause, dict):
+                                continue
+                            status = clause.get("status", "UNKNOWN")
+                            icon = "✅" if status == "COMPLIANT" else "🚨" if status == "NON_COMPLIANT" else "⚠️"
+                            
+                            st.markdown(f"""
+                            <div class="metric-card">
+                                <h4>{icon} {clause.get('clause_name', 'Unknown Clause')}</h4>
+                                <p><strong>Status:</strong> {status} | <strong>Risk Level:</strong> {clause.get('risk_level', 'N/A')}</p>
+                                <p><em>{clause.get('reason', 'No reason provided.')}</em></p>
+                            </div>
+                            <br>
+                            """, unsafe_allow_html=True)
+                            
+                    except Exception as e:
+                        st.error("Failed to parse report.")
+                        st.write("Raw Output:", json_array_response)
+            else:
+                st.error("Provide API Key in the sidebar.")
                 
-    elif not api_key:
-        st.error("Please provide your Gemini API Key at the top.")
-    elif not st.session_state.extracted_text:
-        st.warning("Please upload and process a document first.")
+    # --- TAB 2: SPECIFIC Q&A ---
+    with tab2:
+        st.markdown("### 🔎 Query Specific Regulations")
+        audit_question = st.text_input("Enter a specific compliance question:")
+        
+        if st.button("Run Deep Query"):
+            if audit_question and api_key:
+                with st.spinner("Searching vector space..."):
+                    raw_context = retrieve_context(audit_question)
+                    json_response = audit_compliance_clause(audit_question, raw_context, api_key)
+                    
+                    try:
+                        clean_json = json_response.replace('```json', '').replace('```', '').strip()
+                        data = json.loads(clean_json)
+                        
+                        st.json(data) # Displays beautiful expandable JSON
+                        with st.expander("View Source Evidence"):
+                            st.info(raw_context)
+                    except Exception as e:
+                        st.error("Failed to parse response.")
+                        st.write("Raw Output:", json_response)
+            else:
+                st.warning("Provide a question and API Key.")
+                
+    # --- TAB 3: RAW DATA ---
+    with tab3:
+        st.markdown("### 📄 Extracted OCR Text")
+        st.text_area("Read-Only Document Memory", st.session_state.extracted_text, height=400)
+
+else:
+    # If they haven't uploaded anything, show a sleek placeholder
+    st.info("👈 Please upload a PDF and Initialize the System in the sidebar to begin.")

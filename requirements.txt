@@ -1,8 +1,10 @@
-gdown
-PyPDF2
 streamlit
-python-docx
 chromadb
-langchain
+langchain-text-splitters
 langchain-community
 sentence-transformers
+google-generativeai
+paddlepaddle
+paddleocr
+PyMuPDF
+numpy

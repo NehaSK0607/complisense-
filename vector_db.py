@@ -1,83 +1,49 @@
 import chromadb
-# Notice the underscore instead of the dot in the line below!
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from chromadb.utils import embedding_functions
-import uuid
+import google.generativeai as genai
 
-# ... the rest of your code stays exactly the same ...
+# --- 1. INITIALIZE DATABASE ---
+client = chromadb.PersistentClient(path="chroma_db")
 
-def create_knowledge_base(extracted_text, db_path="chroma_db"):
-    """Chops up the text and saves it into a local ChromaDB vector database."""
-    if not extracted_text.strip():
-        return "Error: No text to process."
-
+def create_knowledge_base(text):
+    """Chunks the text and stores it in ChromaDB."""
     try:
-        # 1. Chop the text into manageable chunks
-        # chunk_size=1000 characters, chunk_overlap=200 keeps context between chunks
-        text_splitter = RecursiveCharacterTextSplitter(
-            chunk_size=1000,
-            chunk_overlap=200,
-            length_function=len
-        )
-        chunks = text_splitter.split_text(extracted_text)
-
-        # 2. Initialize ChromaDB (This creates a folder on your PC to save the data)
-        client = chromadb.PersistentClient(path=db_path)
-
-        # 3. Use a free, fast local model to understand the text meaning
-        sentence_transformer_ef = embedding_functions.SentenceTransformerEmbeddingFunction(model_name="all-MiniLM-L6-v2")
-
-        # 4. Create a "collection" (like a table in a database) for our study materials
-        # If it already exists, we just grab it
-        collection = client.get_or_create_collection(
-            name="echo_prep_materials",
-            embedding_function=sentence_transformer_ef
-        )
-
-        # 5. Generate a unique ID for every chunk and add them to the database
-        ids = [str(uuid.uuid4()) for _ in range(len(chunks))]
+        # Destroy old memory to prevent ghost data!
+        client.delete_collection(name="compliance_docs")
+    except Exception:
+        pass
         
-        collection.add(
-            documents=chunks,
-            ids=ids
-        )
+    collection = client.create_collection(name="compliance_docs")
+    
+    text_splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
+    chunks = text_splitter.split_text(text)
+    
+    if not chunks:
+        return "Error: No text found to memorise."
+        
+    # Inject new chunks into the database
+    collection.add(
+        documents=chunks,
+        metadatas=[{"source": f"chunk_{i}"} for i in range(len(chunks))],
+        ids=[f"id_{i}" for i in range(len(chunks))]
+    )
+    return f"Successfully memorised {len(chunks)} chunks of data."
 
-        return f"✅ Success! Created knowledge base with {len(chunks)} text chunks."
-
-    except Exception as e:
-        return f"Database Error: {str(e)}"
-
-def retrieve_context(query, db_path="chroma_db", num_results=3):
-    """Searches the database for the most relevant text chunks based on the user's question."""
+def retrieve_context(query):
+    """Searches ChromaDB for the most relevant paragraphs."""
     try:
-        client = chromadb.PersistentClient(path=db_path)
-        sentence_transformer_ef = embedding_functions.SentenceTransformerEmbeddingFunction(model_name="all-MiniLM-L6-v2")
-        collection = client.get_collection(name="echo_prep_materials", embedding_function=sentence_transformer_ef)
+        collection = client.get_collection(name="compliance_docs")
+        results = collection.query(query_texts=[query], n_results=3)
         
-        # Search the database for the top matches
-        results = collection.query(
-            query_texts=[query],
-            n_results=num_results
-        )
-        
-        # Stitch the best chunks together to give to the AI
-        if results['documents'] and len(results['documents'][0]) > 0:
-            context = "\n\n---\n\n".join(results['documents'][0])
-            return context
+        if results and results['documents'] and results['documents'][0]:
+            return "\n\n".join(results['documents'][0])
         return "No relevant information found in the documents."
-    except Exception as e:
-        return f"Retrieval Error: {str(e)}"
+    except Exception:
+        return "No relevant information found in the documents."
 
-import google.generativeai as genai
-
-# ... (Keep all your existing code above this!) ...
-
-import google.generativeai as genai
-
-# ... (Keep your existing create_knowledge_base and retrieve_context code above this!) ...
-
+# --- 2. THE DEEP QUERY AUDITOR ---
 def audit_compliance_clause(query, context, api_key):
-    """Passes the extracted context to Gemini to act as a strict Financial Auditor."""
+    """Passes the extracted context to Gemini to answer a specific question."""
     if not api_key:
         return '{"error": "Please provide a Gemini API Key."}'
         
@@ -86,9 +52,9 @@ def audit_compliance_clause(query, context, api_key):
 
     try:
         genai.configure(api_key=api_key)
+        # Using 2.5-flash to avoid the 404 crash!
         model = genai.GenerativeModel('gemini-2.5-flash')
         
-        # The STRICT Auditor Prompt forcing JSON output
         prompt = f"""
         You are a strict, enterprise-level Financial Compliance Auditor.
         Review the following extracted legal/financial text. 
@@ -114,3 +80,39 @@ def audit_compliance_clause(query, context, api_key):
         
     except Exception as e:
         return f'{{"error": "API Error: {str(e)}"}}'
+
+# --- 3. THE FULL DOCUMENT AUDITOR ---
+def generate_full_audit_report(full_text, api_key):
+    """Passes the entire document to Gemini for a comprehensive clause-by-clause audit."""
+    if not api_key:
+        return '[{"error": "Please provide a Gemini API Key."}]'
+
+    try:
+        genai.configure(api_key=api_key)
+        model = genai.GenerativeModel('gemini-2.5-flash') 
+        
+        prompt = f"""
+        You are an expert Financial Compliance Auditor.
+        Review the following document. Identify the major articles, sections, or clauses.
+        For EACH major clause, evaluate its regulatory and financial risk.
+        
+        Return ONLY a valid JSON array of objects. Do not include markdown tags like ```json.
+        Format exactly like this:
+        [
+          {{
+            "clause_name": "Article 1: Data Privacy",
+            "status": "NON_COMPLIANT",
+            "risk_level": "HIGH",
+            "reason": "Fails to specify encryption standards for user data."
+          }}
+        ]
+
+        DOCUMENT TEXT:
+        {full_text[:80000]} 
+        """
+        
+        response = model.generate_content(prompt)
+        return response.text.strip()
+        
+    except Exception as e:
+        return f'[{{"error": "API Error: {str(e)}"}}]'
